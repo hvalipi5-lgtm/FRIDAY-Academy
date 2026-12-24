@@ -1,0 +1,166 @@
+name: Publish FRIDAY 0.3.9
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-039.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify:
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify previous release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.8
+          gh release download v0.3.8 -p FRIDAY-Core-0.3.8.zip
+          echo "41dec75bf88bfd4df737c9c88718d701317e8d23b094b86b309ab9a1d4742c81  FRIDAY-Core-0.3.8.zip" | sha256sum -c -
+      - name: Build and exercise watchdog on Windows
+        shell: python
+        run: |
+          import zipfile
+          watch='"""FRIDAY Academy user-session watchdog. Runs independently of the web server."""\nimport os,sys,time,socket,subprocess\nfrom pathlib import Path\nbase=Path(__file__).resolve().parent\noff=base/\'watchdog.disabled\'\ndef bind(port):\n    sock=socket.socket()\n    try:\n        if os.name==\'nt\':sock.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)\n        sock.bind((\'127.0.0.1\',port))\n        return sock\n    except OSError:\n        sock.close()\n        return None\ndef idle():\n    for port in (18771,8771):\n        probe=bind(port)\n        if probe is None:return False\n        probe.close()\n    return True\ndef note(msg):\n    path=base/\'watchdog.log\'\n    if path.exists() and path.stat().st_size>65536:path.replace(base/\'watchdog.previous.log\')\n    with path.open(\'a\',encoding=\'utf8\') as f:f.write(time.strftime(\'%Y-%m-%d %H:%M:%S\')+\' \'+msg+\'\\n\')\ndef start():\n    env=os.environ.copy()\n    for k in (\'FRIDAY_CHILD\',\'FRIDAY_UPDATE_STATUS\',\'FRIDAY_OPEN\'):env.pop(k,None)\n    env[\'FRIDAY_BACKGROUND\']=\'1\'\n    return subprocess.Popen([sys.executable,\'-E\',\'-s\',str(base/\'FridayLaunch.py\')],cwd=base,env=env)\ndef main():\n    lock=bind(18772)\n    if lock is None:return\n    misses=failures=0\n    due=healthy=0\n    proc=None\n    while not off.exists() and (base/\'FridayLaunch.py\').is_file():\n        try:\n            (base/\'watchdog.pulse\').touch()\n            now=time.monotonic()\n            if (proc and proc.poll() is None) or not idle():\n                misses=0\n                if not healthy:healthy=now\n                if now-healthy>180:failures=0\n            else:\n                healthy=0\n                misses+=1\n                if misses>=2 and now>=due and not off.exists():\n                    misses=0\n                    due=now+min(900,30*2**min(failures,5))\n                    failures+=1\n                    proc=start()\n                    note(\'Started FRIDAY process \'+str(proc.pid))\n        except Exception as exc:\n            try:note(\'Retry pending \'+str(exc)[:200])\n            except OSError:pass\n        time.sleep(5)\nif __name__==\'__main__\':main()\n'
+          hooks="WATCH='Windows sign-in watchdog unavailable in standalone mode'\ndef installed():\n    return os.name=='nt' and ROOT.parent.name=='versions' and (BASE/'FridayLaunch.py').is_file() and (BASE/'feed.json').is_file() and bool(os.environ.get('FRIDAY_CHILD'))\ndef watchinfo():\n    if not installed():return WATCH\n    if (BASE/'watchdog.disabled').exists():return WATCH\n    try:\n        if time.time()-(BASE/'watchdog.pulse').stat().st_mtime<20:return WATCH+' · heartbeat active'\n    except OSError:pass\n    return WATCH+' · waiting for heartbeat'\ndef configure_watch(enable):\n    global WATCH\n    if not installed():raise ValueError('Requires the installed Windows launcher')\n    import winreg\n    stop=BASE/'watchdog.disabled'\n    target=BASE/'FridayWatchdog.py'\n    exe=Path(sys.executable).with_name('pythonw.exe')\n    cmd=subprocess.list2cmdline([str(exe),'-E','-s',str(target)])\n    name='FRIDAY Academy Watchdog'\n    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,r'Software\\Microsoft\\Windows\\CurrentVersion\\Run',0,winreg.KEY_READ|winreg.KEY_SET_VALUE) as key:\n        try:existing=winreg.QueryValueEx(key,name)[0]\n        except FileNotFoundError:existing=''\n        if existing and existing!=cmd:raise ValueError('A different FRIDAY sign-in entry already exists')\n        if not enable:\n            stop.touch()\n            if existing:winreg.DeleteValue(key,name)\n            WATCH='Disabled · no automatic restart or sign-in launch'\n            return\n        if not exe.is_file() or len(cmd)>259:raise ValueError('Check pythonw.exe or installation path length')\n        launcher(BASE).atomic(target,WATCH_SOURCE.encode('utf8'))\n        winreg.SetValueEx(key,name,0,winreg.REG_SZ,cmd)\n        stop.unlink(missing_ok=True)\n        subprocess.Popen([str(exe),'-E','-s',str(target)],cwd=BASE)\n        WATCH='Crash recovery and Windows sign-in launch enabled'\ndef install_watch():\n    global WATCH\n    if installed():\n        try:configure_watch(not (BASE/'watchdog.disabled').exists())\n        except Exception as e:WATCH='Watchdog setup error · '+str(e)[:180]\n\n"
+          compile(watch,'FridayWatchdog.py','exec')
+          with zipfile.ZipFile('FRIDAY-Core-0.3.8.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.9.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.3.9\n'
+                  if name=='app.py':
+                      s=b.decode().replace('def serve():','WATCH_SOURCE='+repr(watch)+'\n'+hooks+'def serve():')
+                      s=s.replace("    if a=='setup':","""    if a in ('watch-on','watch-off'):
+                  configure_watch(a=='watch-on')
+                  return
+              if a=='setup':""")
+                      s=s.replace('return dict(health=', 'return dict(watch=watchinfo(),installed=installed(),health=')
+                      s=s.replace('        Path(marker).touch()', '        install_watch()\n        Path(marker).touch()')
+                      s=s.replace("FRIDAY_OPEN='1' if first else '0'", "FRIDAY_OPEN='1' if first and not os.environ.get('FRIDAY_BACKGROUND') else '0'")
+                      s=s.replace('Close this window to stop FRIDAY','Disable watchdog in dashboard before closing to stop FRIDAY')
+                      compile(s,name,'exec')
+                      b=s.encode()
+                  if name=='ui.html':
+                      b=b.decode().replace('0.3.8','0.3.9').replace('<div id="health"></div>',"""<div id="health"></div><p><b>Windows watchdog</b></p><div id="watch"></div><div id="watchbuttons" hidden><p>Closing the console triggers recovery. Pause the queue to suspend practice.</p><button onclick="send('watch-off')">Disable recovery and sign-in launch</button><button onclick="send('watch-on')">Enable recovery and sign-in launch</button></div>""").replace("el('health').textContent","el('watch').textContent=s.watch;el('watchbuttons').hidden=!s.installed;el('health').textContent").encode()
+                  dst.writestr(zipfile.ZipInfo(name),b)
+          from pathlib import Path
+          import zipfile,os,sys,subprocess,time,tempfile,shutil,sqlite3
+          from unittest.mock import patch,MagicMock
+          with tempfile.TemporaryDirectory() as td:
+              base=Path(td)
+              root=base/'versions'/'test'
+              zipfile.ZipFile('FRIDAY-Core-0.3.9.zip').extractall(root)
+              sys.path.insert(0,str(root))
+              import app
+              (base/'feed.json').write_text('{}')
+              (base/'FridayLaunch.py').write_text("""import sys,os
+          from pathlib import Path
+          def atomic(p,b):p.write_bytes(b)
+          if __name__=='__main__':
+              assert 'FRIDAY_CHILD' not in os.environ
+              sys.path.insert(0,str(Path.cwd()/'versions'/'test'))
+              import app
+              app.init()
+              with app.db() as c:
+                  assert c.execute('select status,step from jobs').fetchone()[:]==('queued',2)
+                  assert c.execute('select body from events').fetchone()[0]=='saved'
+              with open('runs','a') as f:f.write('ok\\n')
+              os._exit(9)
+          """)
+              app.init()
+              with app.db() as c:
+                  c.execute("insert into jobs(status,step) values('running',2)")
+                  c.execute("insert into events(job,body) values(1,'saved')")
+              reg=MagicMock()
+              reg.QueryValueEx.side_effect=FileNotFoundError
+              with patch.dict(sys.modules,winreg=reg),patch.object(app,'installed',return_value=True),patch.object(app,'subprocess',MagicMock(wraps=subprocess)) as sp,patch.object(Path,'is_file',return_value=True):
+                  sp.Popen=MagicMock()
+                  app.configure_watch(True)
+                  reg.SetValueEx.assert_called_once()
+                  cmd=reg.SetValueEx.call_args.args[-1]
+                  assert 'pythonw.exe' in cmd and 'FridayWatchdog.py' in cmd
+                  reg.QueryValueEx.side_effect=None
+                  reg.QueryValueEx.return_value=(cmd,1)
+                  app.configure_watch(False)
+                  reg.DeleteValue.assert_called_once()
+                  app.install_watch()
+                  assert (base/'watchdog.disabled').exists() and sp.Popen.call_count==1
+              (base/'watchdog.disabled').unlink()
+              path=base/'FridayWatchdog.py'
+              path.write_text(path.read_text().replace('time.sleep(5)','time.sleep(.2)').replace('30*2**','2*2**'))
+              exe=Path(sys.executable).with_name('pythonw.exe') if os.name=='nt' else sys.executable
+              def spawn():return subprocess.Popen([str(exe),'-E','-s',str(path)],cwd=base,env=dict(os.environ,FRIDAY_CHILD='old'))
+              p=spawn()
+              try:
+                  def await_file(f,n):
+                      for _ in range(150):
+                          if f.exists() and len(f.read_text().splitlines())>=n:return
+                          time.sleep(.1)
+                      raise AssertionError(str(f))
+                  await_file(base/'runs',1)
+                  q=spawn()
+                  assert q.wait(timeout=5)==0 and p.poll() is None
+                  await_file(base/'runs',2)
+                  (base/'watchdog.disabled').touch()
+                  assert p.wait(timeout=5)==0
+                  assert (base/'runs').read_text().splitlines()==['ok','ok']
+                  print('PASS crash restart, checkpoint, single watchdog, opt-out')
+              finally:
+                  if p.poll() is None:p.terminate();p.wait()
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify previous release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.8
+          gh release download v0.3.8 -p FRIDAY-Core-0.3.8.zip
+          echo "41dec75bf88bfd4df737c9c88718d701317e8d23b094b86b309ab9a1d4742c81  FRIDAY-Core-0.3.8.zip" | sha256sum -c -
+      - name: Build verified package
+        shell: python
+        run: |
+          import zipfile
+          watch='"""FRIDAY Academy user-session watchdog. Runs independently of the web server."""\nimport os,sys,time,socket,subprocess\nfrom pathlib import Path\nbase=Path(__file__).resolve().parent\noff=base/\'watchdog.disabled\'\ndef bind(port):\n    sock=socket.socket()\n    try:\n        if os.name==\'nt\':sock.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)\n        sock.bind((\'127.0.0.1\',port))\n        return sock\n    except OSError:\n        sock.close()\n        return None\ndef idle():\n    for port in (18771,8771):\n        probe=bind(port)\n        if probe is None:return False\n        probe.close()\n    return True\ndef note(msg):\n    path=base/\'watchdog.log\'\n    if path.exists() and path.stat().st_size>65536:path.replace(base/\'watchdog.previous.log\')\n    with path.open(\'a\',encoding=\'utf8\') as f:f.write(time.strftime(\'%Y-%m-%d %H:%M:%S\')+\' \'+msg+\'\\n\')\ndef start():\n    env=os.environ.copy()\n    for k in (\'FRIDAY_CHILD\',\'FRIDAY_UPDATE_STATUS\',\'FRIDAY_OPEN\'):env.pop(k,None)\n    env[\'FRIDAY_BACKGROUND\']=\'1\'\n    return subprocess.Popen([sys.executable,\'-E\',\'-s\',str(base/\'FridayLaunch.py\')],cwd=base,env=env)\ndef main():\n    lock=bind(18772)\n    if lock is None:return\n    misses=failures=0\n    due=healthy=0\n    proc=None\n    while not off.exists() and (base/\'FridayLaunch.py\').is_file():\n        try:\n            (base/\'watchdog.pulse\').touch()\n            now=time.monotonic()\n            if (proc and proc.poll() is None) or not idle():\n                misses=0\n                if not healthy:healthy=now\n                if now-healthy>180:failures=0\n            else:\n                healthy=0\n                misses+=1\n                if misses>=2 and now>=due and not off.exists():\n                    misses=0\n                    due=now+min(900,30*2**min(failures,5))\n                    failures+=1\n                    proc=start()\n                    note(\'Started FRIDAY process \'+str(proc.pid))\n        except Exception as exc:\n            try:note(\'Retry pending \'+str(exc)[:200])\n            except OSError:pass\n        time.sleep(5)\nif __name__==\'__main__\':main()\n'
+          hooks="WATCH='Windows sign-in watchdog unavailable in standalone mode'\ndef installed():\n    return os.name=='nt' and ROOT.parent.name=='versions' and (BASE/'FridayLaunch.py').is_file() and (BASE/'feed.json').is_file() and bool(os.environ.get('FRIDAY_CHILD'))\ndef watchinfo():\n    if not installed():return WATCH\n    if (BASE/'watchdog.disabled').exists():return WATCH\n    try:\n        if time.time()-(BASE/'watchdog.pulse').stat().st_mtime<20:return WATCH+' · heartbeat active'\n    except OSError:pass\n    return WATCH+' · waiting for heartbeat'\ndef configure_watch(enable):\n    global WATCH\n    if not installed():raise ValueError('Requires the installed Windows launcher')\n    import winreg\n    stop=BASE/'watchdog.disabled'\n    target=BASE/'FridayWatchdog.py'\n    exe=Path(sys.executable).with_name('pythonw.exe')\n    cmd=subprocess.list2cmdline([str(exe),'-E','-s',str(target)])\n    name='FRIDAY Academy Watchdog'\n    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,r'Software\\Microsoft\\Windows\\CurrentVersion\\Run',0,winreg.KEY_READ|winreg.KEY_SET_VALUE) as key:\n        try:existing=winreg.QueryValueEx(key,name)[0]\n        except FileNotFoundError:existing=''\n        if existing and existing!=cmd:raise ValueError('A different FRIDAY sign-in entry already exists')\n        if not enable:\n            stop.touch()\n            if existing:winreg.DeleteValue(key,name)\n            WATCH='Disabled · no automatic restart or sign-in launch'\n            return\n        if not exe.is_file() or len(cmd)>259:raise ValueError('Check pythonw.exe or installation path length')\n        launcher(BASE).atomic(target,WATCH_SOURCE.encode('utf8'))\n        winreg.SetValueEx(key,name,0,winreg.REG_SZ,cmd)\n        stop.unlink(missing_ok=True)\n        subprocess.Popen([str(exe),'-E','-s',str(target)],cwd=BASE)\n        WATCH='Crash recovery and Windows sign-in launch enabled'\ndef install_watch():\n    global WATCH\n    if installed():\n        try:configure_watch(not (BASE/'watchdog.disabled').exists())\n        except Exception as e:WATCH='Watchdog setup error · '+str(e)[:180]\n\n"
+          compile(watch,'FridayWatchdog.py','exec')
+          with zipfile.ZipFile('FRIDAY-Core-0.3.8.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.9.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.3.9\n'
+                  if name=='app.py':
+                      s=b.decode().replace('def serve():','WATCH_SOURCE='+repr(watch)+'\n'+hooks+'def serve():')
+                      s=s.replace("    if a=='setup':","""    if a in ('watch-on','watch-off'):
+                  configure_watch(a=='watch-on')
+                  return
+              if a=='setup':""")
+                      s=s.replace('return dict(health=', 'return dict(watch=watchinfo(),installed=installed(),health=')
+                      s=s.replace('        Path(marker).touch()', '        install_watch()\n        Path(marker).touch()')
+                      s=s.replace("FRIDAY_OPEN='1' if first else '0'", "FRIDAY_OPEN='1' if first and not os.environ.get('FRIDAY_BACKGROUND') else '0'")
+                      s=s.replace('Close this window to stop FRIDAY','Disable watchdog in dashboard before closing to stop FRIDAY')
+                      compile(s,name,'exec')
+                      b=s.encode()
+                  if name=='ui.html':
+                      b=b.decode().replace('0.3.8','0.3.9').replace('<div id="health"></div>',"""<div id="health"></div><p><b>Windows watchdog</b></p><div id="watch"></div><div id="watchbuttons" hidden><p>Closing the console triggers recovery. Pause the queue to suspend practice.</p><button onclick="send('watch-off')">Disable recovery and sign-in launch</button><button onclick="send('watch-on')">Enable recovery and sign-in launch</button></div>""").replace("el('health').textContent","el('watch').textContent=s.watch;el('watchbuttons').hidden=!s.installed;el('health').textContent").encode()
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Publish and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "7bc442575aec0b360c8ec17230cf052a0aba651b286d04f792d3bd1bbd85a227  FRIDAY-Core-0.3.9.zip" | sha256sum -c -
+          gh release create v0.3.9 FRIDAY-Core-0.3.9.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.9" --notes "Installed Windows sessions enable a per-user sign-in watchdog. Restarts after a crash or console closure, with backoff. Requeues interrupted work at the last committed step. Disable both startup and recovery from the dashboard. Manual pauses and scheduled rest still apply." --latest
+          gh release view v0.3.9 --json assets --jq '.assets[].digest' | grep -Fx sha256:7bc442575aec0b360c8ec17230cf052a0aba651b286d04f792d3bd1bbd85a227
