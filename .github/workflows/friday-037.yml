@@ -1,0 +1,65 @@
+name: Publish FRIDAY 0.3.7
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-037.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.6
+          gh release download v0.3.6 -p FRIDAY-Core-0.3.6.zip
+          echo "2ed352dc70359e617238cb13ab5886d1efb10c83f8f5c76cd0e98b7fb78d3220  FRIDAY-Core-0.3.6.zip" | sha256sum -c -
+      - name: Add a local first launch receipt
+        shell: python
+        run: |
+          import zipfile
+          receipt="""RECEIPT=''
+          def record_activation():
+              global RECEIPT
+              version=(ROOT/'version.txt').read_text().strip()
+              with db() as c:
+                  c.execute('create table if not exists update_receipts(version text primary key, receipt text)')
+                  existing=c.execute('select receipt from update_receipts where version=?',(version,)).fetchone()
+                  if existing:
+                      RECEIPT=existing[0]
+                      return
+                  mode='Automatic restart' if STATUS.startswith('Automatic restart completed') else 'Startup'
+                  saved=forecast.count(c)
+                  pending=c.execute("select id,role,step from jobs where status='queued' order by step desc,id").fetchall()
+                  detail=' · '.join('#'+str(x[0])+' '+x[1]+' step '+str(x[2])+'/4' for x in pending[:3])
+                  RECEIPT=f'{mode} · {time.strftime("%Y-%m-%d %H:%M:%S")} local · {saved:,} research exercises processed · {len(pending)} queued'
+                  if detail:RECEIPT+=' · '+detail
+                  c.execute('insert into update_receipts values(?,?)',(version,RECEIPT))
+          
+          """
+          with zipfile.ZipFile('FRIDAY-Core-0.3.6.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.7.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.3.7\n'
+                  if name=='app.py':
+                      code=b.decode().replace('def serve():',receipt+'def serve():').replace('    init()\n    update(busy=True)','    init()\n    record_activation()\n    update(busy=True)').replace('updates=STATUS,instance=', 'receipt=RECEIPT,updates=STATUS,instance=')
+                      assert '    record_activation()' in code
+                      compile(code,name,'exec')
+                      b=code.encode()
+                  if name=='ui.html':
+                      b=b.replace(b'0.3.6',b'0.3.7').replace(b'<div id="updates"></div>',b'<div id="updates"></div><p><b>First launch of v0.3.7</b></p><div id="receipt"></div>').replace(b"el('updates').textContent=s.updates;",b"el('receipt').textContent=s.receipt;el('updates').textContent=s.updates;")
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Publish verified build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "3358b7822779e970c346a7b3107ecb230ae48964253f9ae318ae841eedbfd1d8  FRIDAY-Core-0.3.7.zip" | sha256sum -c -
+          gh release create v0.3.7 FRIDAY-Core-0.3.7.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.7" --notes "Dashboard shows a local first-launch receipt with restart type, time, processed research count and queued steps. No user data is sent to GitHub." --latest
