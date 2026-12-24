@@ -1,0 +1,45 @@
+name: Publish FRIDAY 0.3.11
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-0311.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.10
+          gh release download v0.3.10 -p FRIDAY-Core-0.3.10.zip
+          echo "65dc17bd89a09d33c086fb2061988e3a455da2057d0ed75d65486748cc56302c  FRIDAY-Core-0.3.10.zip" | sha256sum -c -
+      - name: Set five minute update checks
+        shell: python
+        run: |
+          import zipfile
+          with zipfile.ZipFile('FRIDAY-Core-0.3.10.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.11.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name in ('version.txt','app.py','ui.html','README.txt','FRIDAY.txt'):
+                      b=b.replace(b'0.3.10',b'0.3.11').replace(b'30 min',b'5 min')
+                  if name=='app.py':
+                      assert b.count(b'time.sleep(1800)')==1
+                      b=b.replace(b'time.sleep(1800)',b'time.sleep(300)')
+                      compile(b,name,'exec')
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Publish and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "b12d86bb25304ec8d74c0b2b4ce5770bdc6612cdb11a6d26becc769ff19077bc  FRIDAY-Core-0.3.11.zip" | sha256sum -c -
+          gh release create v0.3.11 FRIDAY-Core-0.3.11.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.11" --notes "Check for updates every five minutes while running and retry failed checks after five minutes." --latest
+          gh release view v0.3.11 --json assets --jq '.assets[].digest' | grep -Fx sha256:b12d86bb25304ec8d74c0b2b4ce5770bdc6612cdb11a6d26becc769ff19077bc
