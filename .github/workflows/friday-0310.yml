@@ -1,0 +1,139 @@
+name: Publish FRIDAY 0.3.10
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-0310.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.9
+          gh release download v0.3.9 -p FRIDAY-Core-0.3.9.zip
+          echo "7bc442575aec0b360c8ec17230cf052a0aba651b286d04f792d3bd1bbd85a227  FRIDAY-Core-0.3.9.zip" | sha256sum -c -
+      - name: Add adaptive shared model workers
+        shell: python
+        run: |
+          import zipfile
+          policy="""def adjust(p,ram,now):
+              p['available']=ram
+              cap=p['limit']
+              n=min(p.get('slots',cap),cap)
+              if p['busy']:
+                  p.update(slots=1,since=now)
+                  return
+              elapsed=now-p.get('since',now)
+              p.setdefault('since',now)
+              if ram is None:
+                  goal=1
+              elif ram<1.5:goal=0
+              elif ram<2.5:goal=1
+              elif ram<3.5:goal=2
+              else:goal=3
+              direction=-1 if n>goal else 1 if n<min(goal,cap) else 0
+              if direction!=p.get('direction'):
+                  p.update(direction=direction,since=now)
+                  elapsed=0
+              if n>goal:
+                  if elapsed>=5:
+                      n-=1
+                      p['since']=now
+              elif n<min(goal,cap) and ram is not None and ram>=(1.8,2.9,3.9)[n]:
+                  if elapsed>=30:
+                      n+=1
+                      p['since']=now
+              else:p['since']=now
+              p['slots']=n
+          def retry_capacity(ram,now):
+              if performance['busy'] or not ready.is_set() or rest() or DRAIN or reading or setup_local.MODEL not in models:return
+              if ram is None or ram<2.9 or len(performance['rows'])>=3:
+                  performance.pop('retest',None)
+                  return
+              if now<max(performance.setdefault('retest',now+60),performance.get('next_test',0)):return
+              with db() as c:
+                  if performance['busy'] or reading or DRAIN or c.execute('select paused from settings').fetchone()[0] or not c.execute('select enabled from pilot').fetchone()[0]:return
+                  if c.execute("select 1 from jobs where status='running'").fetchone():return
+                  update(busy=True,next_test=now+3600)
+                  threading.Thread(target=tune,args=(True,),daemon=True).start()
+          def memory():
+              while True:
+                  try:ram=round(capacity.free(),2)
+                  except Exception:ram=None
+                  with LOCK:adjust(performance,ram,time.monotonic())
+                  try:retry_capacity(ram,time.monotonic())
+                  except Exception as e:incident(e)
+                  time.sleep(1)
+          def allowed(model):
+              ram=performance['available']
+              if performance['busy'] or (ram is not None and ram<1.5):return 0
+              limit=min(performance['limit'],performance.get('slots',performance['limit']))
+              if model!=setup_local.MODEL or ram is None:return min(1,limit)
+              if 'slots' not in performance and ram<2.5:return 1
+              return limit
+          
+          """
+          prompt="""        if extraction:
+                      prompt=f'Extract the requested fields from the shot log. Ignore the take number. Take {secs}, playback {fps} fps, first frame 1, last frame {100+secs}. Return only JSON with integer keys fps, start, end.'
+                      expected=dict(fps=fps,start=1,end=100+secs)
+                  else:
+                      prompt=f'Blender timing. Example: duration 3 s, rate 12 fps gives {{"fps":12,"start":1,"end":36}}. New shot: {secs} seconds at {fps} fps. Set fps to {fps}, start to 1 and end to {fps} multiplied by {secs}. Return only the three integer fields as JSON.'
+                      expected=dict(fps=fps,start=1,end=fps*secs)
+          """
+          with zipfile.ZipFile('FRIDAY-Core-0.3.9.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.10.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.3.10\n'
+                  if name=='app.py':
+                      s=b.decode()
+                      s=s[:s.index('def memory():')]+policy+s[s.index('setup_request='):]
+                      s=s.replace('performance=dict(performance,actual=',"""performance=dict(performance,running=c.execute("select count(*) from jobs where status='running'").fetchone()[0],actual=""")
+                      b=s.encode()
+                  if name=='capacity.py':
+                      s=b.decode().replace('},2]','},3]')
+                      s=s.replace('    high=max',"""    if not eligible or eligible[0]['workers']!=1:return 1
+              baseline=eligible[0]
+              eligible=[r for r in eligible if r is baseline or r['rate']>=1.12*baseline['rate']]
+              high=max""")
+                      s=s.replace('    def task(pair):','    extraction=False\n    def task(pair):')
+                      s=s[:s.index("        prompt=f")]+prompt+s[s.index('        t=time.monotonic()'):]
+                      s=s.replace('ok=v==dict(fps=fps,start=1,end=fps*secs)','ok=v==expected').replace("        expected=dict(fps=fps,start=1,end=fps*secs)\n        message","        message")
+                      s=s.replace('    for n in (1,2,3):',"""    sequence=[1,2,3]
+              failed=[]
+              while sequence:
+                  n=sequence.pop(0)
+          """)
+                      s=s.replace('        rows.append(dict(workers=n,errors=[x[2] for x in timings if x[2]],',"""        if n==1 and hits<5 and not extraction:
+                      failed=['Timing calculation '+str(hits)+'/6 · '+x[2] for x in timings if x[2]]
+                      extraction=True
+                      sequence.insert(0,1)
+                      continue
+                  rows.append(dict(test='Shot log extraction' if extraction else 'Timing calculation',workers=n,errors=(failed if n==1 else [])+[x[2] for x in timings if x[2]],""")
+                      s=s.replace("        update(rows=list(rows))","        update(rows=list(rows))\n        if n==1 and hits<5:break")
+                      s=s.replace("if min(samples)<2:raise RuntimeError('Low memory during test. Using one worker.')","if min(samples)<2:\n                update(limit=pick(rows),message='Memory fell during test · retained safe capacity')\n                return")
+                      s=s.replace("if max(r['correct'] for r in rows)>=5","if rows[0]['correct']>=5")
+                      b=s.encode()
+                  if name=='ui.html':
+                      s=b.decode().replace('0.3.9','0.3.10').replace("f.actual+' worker slot(s) · selected limit '+f.limit","f.running+' running · '+f.actual+' slots · tested limit '+f.limit+' · shared model'")
+                      s=s.replace("r=>r.workers+' worker(s)   |", "r=>(r.test||'Timing calculation')+' · '+r.workers+' worker(s)   |")
+                      s=s.replace('Other models use one worker.', 'Below 3.5 / 2.5 GiB free, reduce one slot at a time. Below 1.5 GiB, hold new work. Active requests finish. Restore one slot after 30 stable seconds. Other models use one worker.')
+                      b=s.encode()
+                  if name.endswith('.py'):compile(b,name,'exec')
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Publish and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "65dc17bd89a09d33c086fb2061988e3a455da2057d0ed75d65486748cc56302c  FRIDAY-Core-0.3.10.zip" | sha256sum -c -
+          gh release create v0.3.10 FRIDAY-Core-0.3.10.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.10" --notes "Recalibrate shared-model workers. Record timing errors separately from fallback shot-log extraction. Reduce dispatch by one slot at a time, retain in-flight requests and restore slots gradually. Hold new requests under critical memory pressure." --latest
+          gh release view v0.3.10 --json assets --jq '.assets[].digest' | grep -Fx sha256:65dc17bd89a09d33c086fb2061988e3a455da2057d0ed75d65486748cc56302c
