@@ -1,0 +1,46 @@
+name: Publish FRIDAY 0.3.6
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-036.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Fetch and verify 0.3.5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.5
+          gh release download v0.3.5 -p FRIDAY-Core-0.3.5.zip
+          echo "57b89a9ef11c03e07f1ae354e27e1efae4a885141337642210029bc19dd7ce14  FRIDAY-Core-0.3.5.zip" | sha256sum -c -
+      - name: Add supervised restart and live checks
+        shell: python
+        run: |
+          import zipfile,pathlib
+          with zipfile.ZipFile('FRIDAY-Core-0.3.5.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.6.zip','w') as dst:
+              assert src.read('version.txt').strip()==b'0.3.5'
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.3.6\n'
+                  if name=='app.py':
+                      code=b.decode().split("if __name__=='__main__':")[0]
+                      code=code.replace('updates=os.environ.get("FRIDAY_UPDATE_STATUS","Use the main Start.cmd to check for updates.")','updates=STATUS,instance=INSTANCE')
+                      b=(code+'# The original launcher retains its single-instance lock while the server restarts.\nimport subprocess,sys,importlib.util\nBASE=ROOT.parent.parent\nDRAIN=False\nIN_FLIGHT=0\nINSTANCE=secrets.token_hex(10)\nSTATUS=os.environ.get(\'FRIDAY_UPDATE_STATUS\',\'Local session\')\nSWITCH=75\n\ndef launcher(base):\n    spec=importlib.util.spec_from_file_location(\'release_client\',base/\'FridayLaunch.py\')\n    module=importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n\ndef protected(fn):\n    @functools.wraps(fn)\n    def call(*args,**kw):\n        global IN_FLIGHT\n        with LOCK:\n            if DRAIN:\n                if fn.__name__==\'command\':raise ValueError(\'Update in progress. Try again after reconnecting.\')\n                return\n            IN_FLIGHT+=1\n        try:return fn(*args,**kw)\n        finally:\n            with LOCK:IN_FLIGHT-=1\n    return call\n\ndef transfer(client,base,raw,ver,timeout=600):\n    global STATUS,DRAIN\n    with LOCK:\n        if performance[\'busy\'] or setup_request.is_set():\n            STATUS=\'Update waiting for setup or calibration\'\n            return False\n        STATUS=\'Update \'+ver+\' • finishing active requests before restart\'\n        DRAIN=True\n    success=False\n    try:\n        until=time.monotonic()+timeout\n        while True:\n            with LOCK:\n                if not IN_FLIGHT:break\n            if time.monotonic()>until:raise TimeoutError(\'Still processing. Update postponed.\')\n            time.sleep(.2)\n        with db() as c:\n            if c.execute("select 1 from jobs where status=\'running\'").fetchone():\n                raise RuntimeError(\'Unfinished step. Update postponed.\')\n            if clock.prev is not None:\n                clock.tick(c,forecast.count(c),\'Updating\',time.monotonic(),forecast.datetime.now())\n                c.execute(\'update eta_clock set elapsed=? where id=1\',(clock.elapsed,))\n        STATUS=\'Copying progress and testing \'+ver\n        client.activate(base,raw,ver)\n        success=True\n        return True\n    finally:\n        if not success:\n            with LOCK:DRAIN=False\n\ndef check_running(base):\n    global STATUS\n    client=launcher(base)\n    # Reuse the installed launcher\'s identity, version, size and digest checks.\n    # Only intercept the final activation call, so downloads never block practice.\n    installer=client.activate\n    staged=[]\n    client.activate=lambda folder,raw,ver:staged.append((raw,ver))\n    try:summary=client.check(base)\n    finally:client.activate=installer\n    if not staged:\n        STATUS=summary+\' • checked \'+time.strftime(\'%H:%M\')+\' • every 30 min\'\n        return False\n    return transfer(client,base,*staged[0])\n\ndef watch_releases(server):\n    global STATUS\n    while True:\n        time.sleep(1800)\n        try:\n            if check_running(BASE):\n                server.shutdown()\n                return\n        except Exception as e:\n            STATUS=\'Update deferred • \'+str(e)[:140]+\' • retry in 30 min\'\n\ndef supervise(base):\n    client=launcher(base)\n    message=STATUS\n    old=None\n    first=True\n    while True:\n        folder=client.current(base)\n        marker=folder/(\'ready-\'+secrets.token_hex(10))\n        env=dict(os.environ,FRIDAY_CHILD=str(marker),FRIDAY_UPDATE_STATUS=message,\n                 FRIDAY_OPEN=\'1\' if first else \'0\')\n        proc=None\n        try:\n            proc=subprocess.Popen([sys.executable,\'-E\',\'-s\',\'app.py\'],cwd=folder,env=env)\n            end=time.monotonic()+90\n            while not marker.exists():\n                if proc.poll() is not None or time.monotonic()>end:\n                    raise RuntimeError(\'Startup failed for \'+folder.name)\n                time.sleep(.1)\n        except Exception:\n            if proc is not None and proc.poll() is None:\n                proc.terminate();proc.wait(timeout=10)\n            if old is None or old==folder:raise\n            client.atomic(base/\'active.txt\',old.name.encode())\n            message=\'New server failed its startup check. Previous version restored.\'\n            old=None\n            continue\n        finally:marker.unlink(missing_ok=True)\n        first=False\n        try:rc=proc.wait()\n        except KeyboardInterrupt:\n            if proc.poll() is None:proc.terminate()\n            proc.wait()\n            return\n        if rc!=SWITCH or client.current(base)==folder:\n            if rc:raise SystemExit(rc)\n            return\n        old=folder\n        message=\'Automatic restart completed • \'+client.version(client.current(base))+\' • \'+time.strftime(\'%H:%M\')\n\ndef serve():\n    server=ThreadingHTTPServer((\'127.0.0.1\',8771),UI)\n    init()\n    update(busy=True)\n    state(0)\n    marker=os.environ.get(\'FRIDAY_CHILD\')\n    if marker:\n        Path(marker).touch()\n        threading.Thread(target=watch_releases,args=(server,),daemon=True).start()\n    for fn in (tracker,discover,memory,bootstrap,scheduler,librarian,loop,loop,loop):threading.Thread(target=fn,daemon=True).start()\n    print(\'http://\'+HOST+\' • Close this window to stop FRIDAY\',flush=True)\n    if os.environ.get(\'FRIDAY_OPEN\',\'1\')==\'1\':webbrowser.open(\'http://\'+HOST)\n    try:server.serve_forever()\n    finally:server.server_close()\n    if DRAIN:raise SystemExit(SWITCH)\n\nadvance,schedule,search_once,measure,command=map(protected,(advance,schedule,search_once,measure,command))\nif __name__==\'__main__\':\n    if not os.environ.get(\'FRIDAY_CHILD\') and (BASE/\'FridayLaunch.py\').is_file() and (BASE/\'feed.json\').is_file() and ROOT.parent.name==\'versions\':\n        supervise(BASE)\n    else:serve()\n').encode()
+                  if name=='ui.html':
+                      b=b.replace(b'0.3.5',b'0.3.6').replace(b'adds this status panel. Updates are checked when the top-level Start.cmd runs.',b'checks for updates every 30 minutes while running through Start.cmd. Active requests finish before restart.').replace(b"el('updates').textContent=s.updates;",b"if(window.lastSession && s.instance!==window.lastSession){location.reload();return}window.lastSession=s.instance;el('updates').textContent=s.updates;").replace(b'Disconnected \xe2\x80\xa2 reopen the app',b'Reconnecting automatically...')
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "2ed352dc70359e617238cb13ab5886d1efb10c83f8f5c76cd0e98b7fb78d3220  FRIDAY-Core-0.3.6.zip" | sha256sum -c -
+          gh release create v0.3.6 FRIDAY-Core-0.3.6.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.6" --notes "Launch once through the original GitHub-connected Start.cmd. While running, the app checks every 30 minutes, drains active requests, copies progress and restarts the server after a verified update." --latest
