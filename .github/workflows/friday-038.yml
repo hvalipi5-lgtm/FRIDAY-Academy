@@ -1,0 +1,128 @@
+name: Publish FRIDAY 0.3.8
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-038.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.7
+          gh release download v0.3.7 -p FRIDAY-Core-0.3.7.zip
+          echo "3358b7822779e970c346a7b3107ecb230ae48964253f9ae318ae841eedbfd1d8  FRIDAY-Core-0.3.7.zip" | sha256sum -c -
+      - name: Add recovery
+        shell: python
+        run: |
+          import zipfile
+          health="""last_issue=''
+          def incident(error):
+              global last_issue
+              last_issue=time.strftime('%H:%M:%S')+' · '+str(error)[:220]
+          
+          def recover_service():
+              if DRAIN or rest() or reading or performance['busy'] or setup_request.is_set():return False
+              with db() as c:
+                  if c.execute('select paused from settings').fetchone()[0] or not c.execute('select enabled from pilot').fetchone()[0]:return False
+                  if c.execute("select 1 from jobs where status='running'").fetchone():return False
+                  if not setup_local.executable() or DRAIN:return False
+                  incident('Ollama offline · requesting local restart')
+                  setup_request.set()
+                  return True
+          
+          def health(c):
+              row=c.execute("select job,retry_at,failures from drills join jobs on id=job where status='queued' and retry_at>? order by retry_at limit 1",(time.time(),)).fetchone()
+              info=[]
+              if DRAIN:info.append('Saving for update')
+              elif c.execute('select paused from settings').fetchone()[0]:info.append('Queue paused')
+              elif not c.execute('select enabled from pilot').fetchone()[0]:info.append('Automatic practice paused')
+              elif rest():info.append('Rest until 06:00')
+              elif performance['busy']:info.append('Setup or benchmark in progress')
+              elif setup_local.MODEL not in models:info.append(notice+' · waiting for '+setup_local.MODEL)
+              elif not allowed(setup_local.MODEL):info.append('Low memory · resumes when RAM is available')
+              elif reading:info.append('Checking source evidence')
+              else:info.append('Monitoring practice')
+              if row:
+                  event=c.execute("select body from events where job=? and src='System' order by id desc limit 1",(row[0],)).fetchone()
+                  info.append('Job #{} · retry {} eligible at {}'.format(row[0],row[2],time.strftime('%H:%M:%S',time.localtime(row[1])))+' · '+(event[0][:160] if event else 'pending'))
+              if last_issue:info.append('Last incident '+last_issue)
+              return ' | '.join(info)
+          
+          def discover():
+              misses=0
+              cooldown=0
+          """
+          worker="""claim=threading.local()
+          def cycle():
+              pending=getattr(claim,'job',None)
+              if pending is not None:
+                  with db() as c:
+                      if c.execute("select 1 from jobs where id=? and status='running'",(pending,)).fetchone():
+                          if c.execute('select 1 from drills where job=?',(pending,)).fetchone():
+                              research.error(c,pending,'Worker interrupted during save',log)
+                          else:c.execute("update jobs set status='error' where id=?",(pending,))
+                  claim.job=None
+              advance()
+              claim.job=None
+          
+          def loop():
+              while True:
+                  time.sleep(.5)
+                  try:cycle()
+                  except Exception as e:
+                      incident('Worker retry · '+str(e))
+                      time.sleep(5)
+          """
+          with zipfile.ZipFile('FRIDAY-Core-0.3.7.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.8.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.3.8\n'
+                  if name=='research.py':
+                      s=b.decode().replace('CREATE TABLE IF NOT EXISTS drills',"""UPDATE pilot SET enabled=1,reason='' WHERE enabled=0 AND reason LIKE 'Repeated error on job %';
+          CREATE TABLE IF NOT EXISTS drills""").replace("where status in ('queued','running') and", """where status in ('queued','running') and not exists(select 1 from drills where job=jobs.id and retry_at>cast(strftime('%s','now') as integer)) and""")
+                      s=s.replace('15*count','min(900,15*2**min(count-1,6))')
+                      s=s[:s.index('    if count>=3:')]+s[s.index("    log(c,j,'System'"):]
+                      b=s.encode()
+                  if name=='app.py':
+                      s=b.decode().replace('def discover():\n',health).replace('            models.sort','            misses=0\n            models.sort').replace("notice='Ollama offline'","""notice='Ollama offline'
+                      misses+=1
+                      if misses>=3 and time.monotonic()>=cooldown:
+                          try:
+                              if recover_service():cooldown=time.monotonic()+300
+                          except Exception as e:incident(e)""")
+                      s=s.replace('            with db() as c:c.execute("update pilot set enabled=0,reason=?",(str(exc),))',"""            incident('Scheduler retry · '+str(exc))
+                      time.sleep(5)""")
+                      s=s.replace("        log(c,j,'FRIDAY',actor,prompt)","        claim.job=j\n        log(c,j,'FRIDAY',actor,prompt)")
+                      s=s[:s.index('def loop():')]+worker+s[s.index('def state('):]
+                      s=s.replace('map(protected,(advance,','map(protected,(cycle,').replace('advance,schedule,search_once,measure,command=map','cycle,schedule,search_once,measure,command=map')
+                      s=s.replace('return dict(receipt=', 'return dict(health=health(c),receipt=')
+                      s=s.replace("    v=api('generate',dict(model=model,prompt=prompt,format='json',","""    fmt='json'
+              if 'Grade the newest response' in prompt.split('Simulation only.')[0]:
+                  fields={k:dict(type='integer',minimum=0,maximum=25) for k in ('evidence','decision','adaptation','transfer')}
+                  fields.update(critical=dict(type='boolean'),feedback=dict(type='string',minLength=1))
+                  fmt=dict(type='object',properties=fields,required=list(fields))
+              v=api('generate',dict(model=model,prompt=prompt,format=fmt,""")
+                      s=s.replace('        with db() as c:reading=False','        with LOCK:reading=False')
+                      b=s.encode()
+                  if name=='ui.html':
+                      b=b.replace(b'0.3.7',b'0.3.8').replace(b'<div id="updates"></div>',b'<div id="updates"></div><p><b>Automatic recovery</b></p><div id="health"></div>').replace(b"el('receipt').textContent",b"el('health').textContent=s.health;el('receipt').textContent")
+                  if name.endswith('.py'):compile(b,name,'exec')
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Publish verified build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "41dec75bf88bfd4df737c9c88718d701317e8d23b094b86b309ab9a1d4742c81  FRIDAY-Core-0.3.8.zip" | sha256sum -c -
+          gh release create v0.3.8 FRIDAY-Core-0.3.8.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.8" --notes "Retry interrupted practice steps with backoff, keep other researchers moving, recover repeated-error pauses, request local Ollama restart after sustained outages, and show retry status. Manual pauses and rest hours remain in effect." --latest
+          gh release view v0.3.8 --json assets --jq '.assets[].digest' | grep -Fx sha256:41dec75bf88bfd4df737c9c88718d701317e8d23b094b86b309ab9a1d4742c81
