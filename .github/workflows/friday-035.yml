@@ -1,0 +1,43 @@
+name: Publish FRIDAY 0.3.5
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-035.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Fetch and verify the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.3.4
+          gh release download v0.3.4 -p FRIDAY-Core-0.3.4.zip
+          echo "9c9d50e0c2c10ff240ea7cc0c14f3eaa7c3832bdf766a6299bf178a70466e3cc  FRIDAY-Core-0.3.4.zip" | sha256sum -c -
+      - name: Build status panel update
+        shell: python
+        run: |
+          import zipfile,hashlib
+          with zipfile.ZipFile('FRIDAY-Core-0.3.4.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.3.5.zip','w') as dst:
+              assert src.read('version.txt').strip()==b'0.3.4'
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt': b=b'0.3.5\n'
+                  if name=='ui.html':
+                      assert b'ACADEMY 0.3.4' in b
+                      b=b.replace(b'ACADEMY 0.3.4',b'ACADEMY 0.3.5').replace(b'<p id="updates"></p>',b'<section style="margin-bottom:14px;padding:12px 20px"><small>UPDATE CHANNEL / RUNNING v0.3.5</small><div id="updates"></div><details><summary>Release details</summary>Version 0.3.5 adds this status panel. Updates are checked when the top-level Start.cmd runs. Existing practice history is copied into each new version.</details></section>')
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Verify and publish tested bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "57b89a9ef11c03e07f1ae354e27e1efae4a885141337642210029bc19dd7ce14  FRIDAY-Core-0.3.5.zip" | sha256sum -c -
+          gh release create v0.3.5 FRIDAY-Core-0.3.5.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.3.5" --notes "Adds the running version and update channel status to the dashboard. No training changes." --latest
