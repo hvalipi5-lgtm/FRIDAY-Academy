@@ -1,0 +1,42 @@
+name: Publish FRIDAY 0.8.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-081.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Check previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.8.0
+          gh release download v0.8.0 -p FRIDAY-Core-0.8.0.zip
+          echo "b73bb95b45a145420ec224109a298cc67a2f2be50e30ad5cbfbc7dcce8555238  FRIDAY-Core-0.8.0.zip" | sha256sum -c -
+      - name: Change release timer
+        shell: python
+        run: |
+          import zipfile
+          with zipfile.ZipFile('FRIDAY-Core-0.8.0.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.8.1.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name in ('version.txt','ui.html'):b=b.replace(b'0.8.0',b'0.8.1').replace(b'checks for updates every 5 minutes',b'checks for updates every 30 minutes')
+                  if name=='app.py':
+                      assert b.count(b'time.sleep(300)')==1
+                      b=b.replace(b'time.sleep(300)',b'time.sleep(1800)').replace(b'every 5 min',b'every 30 min').replace('• retry in 5 min'.encode(),'• retry in 30 min'.encode())
+                      compile(b,name,'exec')
+                  dst.writestr(zipfile.ZipInfo(name),b)
+      - name: Publish and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "c01c8bacbed26d2fd06bc872e30fb9edeca09e22cb726fecef1b82668f79bc40  FRIDAY-Core-0.8.1.zip" | sha256sum -c -
+          gh release create v0.8.1 FRIDAY-Core-0.8.1.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.8.1" --notes "Check for updates and retry failed update checks every 30 minutes while running." --latest
+          gh release view v0.8.1 --json assets --jq '.assets[].digest' | grep -Fx sha256:c01c8bacbed26d2fd06bc872e30fb9edeca09e22cb726fecef1b82668f79bc40
