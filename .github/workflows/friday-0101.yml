@@ -1,0 +1,188 @@
+name: Publish FRIDAY 0.10.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/friday-0101.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_REPO: hvalipi5-lgtm/FRIDAY-Academy
+    steps:
+      - name: Verify input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh release view --json tagName --jq .tagName)" = v0.10.0
+          gh release download v0.10.0 -p FRIDAY-Core-0.10.0.zip
+          echo "49e7eb7e5f32b54ca5a73ca4db68b6ae21a30a8ddd8d68a69ebda7203470c3bf  FRIDAY-Core-0.10.0.zip" | sha256sum -c -
+      - name: Build and verify speed comparison and projection in Chrome
+        shell: python
+        run: |
+          import zipfile
+          tg11="# Telegram delivery and independent Windows heartbeat observer\ntg_dir=BASE if ROOT.parent.name=='versions' else ROOT\ntg_path=tg_dir/'telegram.dpapi'\npulse=tg_dir/'training-pulse.json'\nobserver=tg_dir/'telegram-watch.json'\ntg_lock=threading.Lock()\npending_pair=None\ndef write11(path,data):\n    temp=path.with_name(path.name+'.'+secrets.token_hex(5))\n    try:\n        temp.write_bytes(data)\n        os.replace(temp,path)\n    finally:temp.unlink(missing_ok=True)\ndef dpapi(data,encrypt):\n    import ctypes as ct\n    from ctypes import wintypes as w\n    class Blob(ct.Structure):\n        _fields_=[('size',w.DWORD),('ptr',ct.c_void_p)]\n    buf=ct.create_string_buffer(data)\n    src=Blob(len(data),ct.addressof(buf))\n    dst=Blob()\n    fn=ct.windll.crypt32.CryptProtectData if encrypt else ct.windll.crypt32.CryptUnprotectData\n    if not fn(ct.byref(src),None,None,None,None,1,ct.byref(dst)):raise OSError('Windows credential protection failed')\n    try:return ct.string_at(dst.ptr,dst.size)\n    finally:ct.windll.kernel32.LocalFree(ct.c_void_p(dst.ptr))\ndef tg_api(token,method,**payload):\n    from urllib.request import HTTPRedirectHandler\n    class Direct(HTTPRedirectHandler):\n        def redirect_request(self,*args):return None\n    if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+',token):raise ValueError('Invalid bot token')\n    req=Request('https://api.telegram.org/bot'+token+'/'+method,json.dumps(payload).encode(),{'Content-Type':'application/json'})\n    with build_opener(ProxyHandler({}),Direct()).open(req,timeout=10) as r:\n        result=json.load(r)\n        if not result.get('ok'):raise ValueError('Telegram unavailable')\n        return result['result']\ndef paired():\n    return tg_path.exists() or bool(os.getenv('FRIDAY_TELEGRAM_BOT_TOKEN') and os.getenv('FRIDAY_TELEGRAM_CHAT_ID','').isdigit())\ndef notify11(text,quiet=False):\n    if tg_path.exists():token,target=json.loads(dpapi(tg_path.read_bytes(),False))\n    else:token,target=os.environ['FRIDAY_TELEGRAM_BOT_TOKEN'],os.environ['FRIDAY_TELEGRAM_CHAT_ID']\n    if not str(target).isdigit():raise ValueError()\n    tg_api(token,'sendMessage',chat_id=target,text=text,disable_notification=quiet)\ndef pairing11(o):\n    global pending_pair\n    with tg_lock:\n        try:\n            a=o['action']\n            if a=='tg-off':\n                pending_pair=None\n                tg_path.unlink(missing_ok=True)\n                return 'Local pairing removed.' if not paired() else 'Remove Telegram environment variables to disconnect.'\n            if a=='tg-test':\n                notify11('FRIDAY 0.10.1 · Connection test successful.')\n                return 'Test sent.'\n            if a=='tg-start':\n                pending_pair=None\n                token=o['token'].strip()\n                user=tg_api(token,'getMe')['username']\n                if not re.fullmatch('[A-Za-z0-9_]+',user):raise ValueError()\n                if tg_api(token,'getWebhookInfo').get('url'):return 'This bot has a webhook. Create a dedicated bot with BotFather.'\n                nonce=secrets.token_urlsafe(18)\n                pending_pair=(token,nonce,time.monotonic()+300)\n                return 'https://t.me/'+user+'?start='+nonce\n            if a!='tg-confirm' or not pending_pair or pending_pair[2]<time.monotonic():\n                pending_pair=None\n                return 'Start pairing again.'\n            token,nonce,_=pending_pair\n            for update in tg_api(token,'getUpdates',limit=100,timeout=0):\n                msg=update.get('message',{})\n                chat=msg.get('chat',{})\n                if chat.get('type')=='private' and msg.get('from',{}).get('id')==chat.get('id') and msg.get('text')=='/start '+nonce:\n                    target=chat['id']\n                    sealed=dpapi(json.dumps([token,target]).encode(),True)\n                    tg_api(token,'sendMessage',chat_id=target,text='FRIDAY 0.10.1 · Pairing verified. Hourly summaries and interruption alerts enabled.')\n                    write11(tg_path,sealed)\n                    pending_pair=None\n                    return 'Connected. Check your phone for the test message.'\n            return 'Waiting for Start in your private bot chat. Then press Confirm.'\n        except Exception:return 'Connection failed. Check your new bot token, Windows account and internet. Use a dedicated bot.'\ndef read11(path):\n    try:return json.loads(path.read_bytes())\n    except Exception:return {}\ndef status11():\n    if not paired():return 'Not connected'\n    s=read11(observer)\n    return 'Connected · '+(s.get('status','Starting monitor') if time.time()-s.get('at',0)<55 else 'Waiting for alert monitor')\ndef pulse11():\n    proc=None\n    while True:\n        try:\n            if paired():\n                with db() as c:\n                    h=health(c).split(' | ')[0]\n                    p=pace9(c)\n                    event=c.execute('select max(id) from events').fetchone()[0]\n                    paused=rest() or DRAIN or p['done']>=p['total'] or c.execute('select paused from settings').fetchone()[0] or not c.execute('select enabled from pilot').fetchone()[0]\n                write11(pulse,json.dumps(dict(at=time.time(),instance=INSTANCE,hold=bool(paused),health=h,event=[event,p['done']],done=p['done'])).encode())\n                if (proc is None or proc.poll() is not None) and time.time()-read11(observer).get('at',0)>45:\n                    proc=subprocess.Popen([sys.executable,'-E','-s',str(ROOT/'app.py'),'--telegram-watch'],cwd=ROOT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))\n        except Exception:pass\n        time.sleep(10)\ndef alert11(s,p,now):\n    if now-p.get('at',0)>45:return 'FRIDAY heartbeat missing for 45 seconds. The app may have stopped.'\n    if s.get('event')!=p['event'] or p['hold']:\n        s.update(event=p['event'],since=now)\n    if p['hold']:return ''\n    h=p['health']\n    if h.startswith(('Low memory','Ollama offline','No downloaded model')):return 'Training blocked · '+h[:110]\n    if now-s.get('since',now)>=600:return 'No exercise progress for 10 minutes. A long task may still be running. '+h[:100]\n    return ''\ndef monitor11():\n    import socket\n    sock=socket.socket()\n    if os.name=='nt':sock.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)\n    try:sock.bind(('127.0.0.1',18773))\n    except OSError:return\n    s=read11(observer)\n    due=0\n    while paired():\n        now=time.time()\n        p=read11(pulse)\n        reason=alert11(s,p,now)\n        if p.get('instance')!=s.get('instance') and s.get('instance') and not p.get('hold') and not reason and not s.get('alert'):\n            s['restart']=True\n        s['instance']=p.get('instance')\n        msg=''\n        if reason and not s.get('alert'):msg=reason\n        elif not reason and s.get('alert'):\n            msg='FRIDAY responding · '+p['health']+' · completed '+str(p['done'])\n        elif not reason and s.get('restart'):msg='FRIDAY restarted · '+p['health']\n        if msg and now>=due:\n            try:\n                notify11(msg)\n                s.update(alert=bool(reason),restart=False,status='Alert monitor active')\n            except Exception:\n                due=now+60\n                s['status']='Telegram unavailable · retry pending'\n        elif not msg:s['status']='Alert monitor active'\n        s['at']=now\n        write11(observer,json.dumps(s).encode())\n        time.sleep(10)\n"
+          pane11='<section style="margin-bottom:16px"><small>PHONE / TELEGRAM</small><h2 id="tgstate">Checking connection…</h2>\n<details><summary>Connect Telegram or send a test</summary>\n<p>In Telegram use <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a> and /newbot to create a dedicated FRIDAY bot. Paste its token here only. Windows encrypts it for this account. Keep the pairing link private.</p>\n<input id="tgtoken" type="password" placeholder="Bot token" autocomplete="off" aria-label="Private bot token">\n<button onclick="tg11(\'start\')">Pair phone</button>\n<p><a id="tglink" hidden target="_blank" rel="noreferrer">Open private bot chat and press Start</a></p>\n<button onclick="tg11(\'confirm\')">Confirm</button> <button onclick="tg11(\'test\')">Send test</button> <button onclick="tg11(\'off\')">Disconnect</button>\n<p id="tgresult" role="status"></p></details>\nHourly reports · blocked training alerts · 45 s heartbeat timeout · 10 min without progress. Requires Windows awake and online.</section>\n'
+          js11="async function tg11(op){\n const out=el('tgresult'),link=el('tglink'),token=el('tgtoken').value.trim()\n el('tgtoken').value=''\n if(op==='start'||op==='off'){link.hidden=true;link.removeAttribute('href')}\n out.textContent='Checking…'\n try{\n const r=await(await fetch('/command',{method:'POST',headers:{'X-Key':'KEY_HERE'},body:JSON.stringify({action:'tg-'+op,token:op==='start'?token:''})})).json()\n if(typeof r.id==='string'&&r.id.startsWith('https://t.me/')){\n link.href=r.id;link.hidden=false;out.textContent='Open the link above, press Start, then Confirm here within five minutes.'\n }else{out.textContent=r.error||r.id||'Retry pairing';if(r.id?.startsWith('Connected')){link.hidden=true;link.removeAttribute('href')}}\n }catch{out.textContent='Reconnect to FRIDAY and try again.'}\n}\n"
+          with zipfile.ZipFile('FRIDAY-Core-0.10.0.zip') as src,zipfile.ZipFile('FRIDAY-Core-0.10.1.zip','w') as dst:
+              for name in sorted(src.namelist()):
+                  b=src.read(name)
+                  if name=='version.txt':b=b'0.10.1\n'
+                  if name=='app.py':
+                      s=b.decode().replace('FRIDAY 0.10.0','FRIDAY 0.10.1')
+                      s=s[:s.index("    token=os.getenv('FRIDAY_TELEGRAM")] + """    if paired():
+                  try:
+                      notify11(msg,rest())
+                      delivery.append('Telegram sent')
+                  except Exception:delivery.append('Telegram unavailable')
+          """+s[s.index('    if delivery:'):]
+                      s=s.replace('def installed():',tg11+'\ndef installed():').replace('return dict(history=[','return dict(telegram=status11(),history=[')
+                      s=s.replace("def command(o):\n    a=o['action']","def command(o):\n    a=o['action']\n    if a in ('tg-start','tg-confirm','tg-test','tg-off'):return pairing11(o)")
+                      s=s.replace('for fn in (reports10,','for fn in (pulse11,reports10,').replace("if __name__=='__main__':\n    if not os.environ","if __name__=='__main__':\n    if sys.argv[1:]==['--telegram-watch']:monitor11()\n    elif not os.environ")
+                      assert 'telegram=status11()' in s and 'monitor11()\n    elif' in s
+                      compile(s,name,'exec')
+                      b=s.encode()
+                  if name=='ui.html':
+                      s=b.decode().replace('0.10.0','0.10.1')
+                      pos=s.index('<section style="margin-bottom:16px">')
+                      s=s[:pos]+pane11+s[pos:]
+                      s=s.replace('function paint10(p){',js11+"\nfunction paint10(p){\nel('tgstate').textContent=p.telegram")
+                      b=s.encode()
+                  dst.writestr(zipfile.ZipInfo(name),b)
+          import tempfile,sys,subprocess,threading,shutil
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as tmp:
+              folder=Path(tmp)
+              with zipfile.ZipFile('FRIDAY-Core-0.10.1.zip') as z:z.extractall(folder)
+              sys.path.insert(0,tmp)
+              import app
+              app.init()
+              from unittest.mock import patch
+              tags={}
+              pulls=[]
+              def pull(show,m):
+                  pulls.append(m)
+                  tags[m]=dict(name=m,digest=m,details=dict(family={app.EXAMINER:'llama',app.APPEAL:'gemma3'}.get(m,'qwen2')))
+              pull(None,app.CODER)
+              pull(None,app.EXAMINER)
+              def fake(endpoint,data=None):
+                  if endpoint=='tags':return dict(models=list(tags.values()))
+                  assert data['keep_alive']==0
+                  assert data['model']==app.engine10
+                  if data['model']==app.VISION:assert len(data['images'])==2
+                  return dict(done=True,response='Check frame edges')
+              with patch.object(app,'enabled10',return_value=True),patch.object(app,'raw_api',fake),patch.object(app.setup_local,'pull',pull),patch.dict(app.performance,available=6),patch.object(app.shutil,'disk_usage',return_value=shutil._ntuple_diskusage(20*1024**3,0,20*1024**3)):
+                  app.prepare_pack()
+                  assert pulls[2:]==[app.GENERAL,app.VISION,app.APPEAL]
+                  assert app.for_role('R01')==app.GENERAL and app.for_role('B01')==app.CODER
+                  app.api('generate',dict(model=app.GENERAL,prompt='test'))
+                  assert not app.engine10
+                  token='b'*24
+                  d=app.gallery/token
+                  d.mkdir(parents=True)
+                  for f in ('wide.png','detail.png'):(d/f).write_bytes(b'frame')
+                  with app.db() as c:
+                      c.execute("insert into reels(id,token,plan,report) values(999,?,'{}','{}')",(token,))
+                      c.execute("insert into exams(id,role,question,answer) values(999,'R01','test','reply')")
+                      c.execute("insert into rechecks(kind,ref,role,status) values('Exam',999,'R01','Disputed')")
+                  app.specialist10()
+                  app.specialist10()
+                  with app.db() as c:
+                      assert c.execute('select count(*) from opinions10').fetchone()[0]==2,app.notice10
+                      for table,field in [('reels','id'),('rechecks','ref'),('exams','id'),('opinions10','ref')]:c.execute('delete from '+table+' where '+field+'=999')
+                  tags[app.APPEAL]['digest']=app.GENERAL
+                  assert not app.local10(app.APPEAL,tags)
+              with patch.object(app.os,"environ",{}):
+                  for now in (100,110,3700):app.hourly10(now)
+                  assert len(app.state(0)["pack"]["history"])==2
+              assert len(app.CREW)==165
+              calls=[]
+              def telegram(token,method,**kw):
+                  if method=='getMe':return dict(username='FRIDAYtestbot')
+                  if method=='getWebhookInfo':return dict(url='')
+                  if method=='getUpdates':return inbox
+                  calls.append(kw)
+              with patch.object(app,'dpapi',lambda b,e:b[::-1]),patch.object(app,'tg_api',telegram),patch.object(app.os,'environ',{}):
+                  url=app.command(dict(action='tg-start',token='1234:sample'))
+                  nonce=url.split('=')[1]
+                  inbox=[{'message':{'chat':dict(type='group',id=123),'from':dict(id=123),'text':'/start '+nonce}}]
+                  assert app.command(dict(action='tg-confirm')).startswith('Waiting')
+                  inbox[0]['message']['chat']['type']='private'
+                  assert app.command(dict(action='tg-confirm')).startswith('Connected')
+                  assert b'1234:sample' not in app.tg_path.read_bytes()
+                  assert '1234:sample' not in str(app.state(0))
+                  app.hourly10(8000)
+                  assert calls[-1]['chat_id']==123 and 'exercises' in calls[-1]['text']
+                  app.command(dict(action='tg-off'))
+                  assert not app.paired()
+                  seen={}
+                  packet=dict(at=10,hold=False,event=[1,1],health='Monitoring practice')
+                  assert not app.alert11(seen,packet,10)
+                  assert 'heartbeat' in app.alert11(seen,packet,56)
+                  packet.update(at=620)
+                  assert '10 minutes' in app.alert11(seen,packet,620)
+                  packet.update(hold=True)
+                  assert not app.alert11(seen,packet,620)
+                  packet.update(hold=False,health='Ollama offline')
+                  assert 'blocked' in app.alert11(seen,packet,621)
+              with app.db() as c:
+                  import json
+                  c.execute("insert into jobs(id,status,role,feedback,task,step,model) values(1,'flagged','R01','verify records',?,4,'fixture')",(json.dumps(app.cases('R01')[0]),))
+                  c.execute("insert into drills(job,agent,caseid,score) values(1,'R01','R01-01-01',50)")
+                  c.execute("update remediation set stage=3 where job=1")
+                  c.execute("insert into remedial_work(job,round,stage,review,prompt,answer,score,passed) values(1,1,2,'verify records','practice','sample answer',55,0)")
+                  c.execute("insert into rechecks(kind,ref,role) values('Practice',42,'R01')")
+                  c.execute('update time9 set elapsed=720')
+                  c.execute('insert into runs9(width,start,stop,done,passed,mean) values(1,0,400,8,7,88)')
+                  c.execute('insert into runs9(width,start,stop,done,passed,mean) values(4,400,720,8,7,89)')
+                  for i in [50,85]:
+                      data=dict(scores=dict(B01=100,C01=100,AN01=100,ED01=i),mean=(300+i)/4,measurement="framing test",seconds=1)
+                      c.execute('insert into reels(token,stamp,plan,report) values(?,?,?,?)',(str(i)*12,i,'{}',json.dumps(data)))
+                  for j in range(6):
+                      c.execute("insert into portfolios values(?,?,?,?,?,?,?,?,?,?,?,?)",(j+1,'A01',j+1,100,'test','{"work":"first"}','change','{"work":"second"}','{}',50 if j<3 else 70,40,'fixture'))
+              ui=folder/'ui.html'
+              ui.write_text(ui.read_text(encoding='utf8')+"""<script>
+              const checkTimer=setInterval(async()=>{
+                if(document.querySelectorAll('#crewrows tr').length!==165)return;
+                clearInterval(checkTimer);
+                if(!el('paceChange').textContent.includes('+25.0%') || !el('paceEta').textContent.includes('local'))return;
+                el('dept9').open=true;await people9();
+                if(!el('people9').textContent.includes('R01')||!el('people9').textContent.includes('Q12'))return;
+                if(!el('judgeTitle').textContent.includes('llama3.2:3b') || !el('judgeTotals').textContent.includes('Pending 1'))return;
+                if(!el('recoveryTitle').textContent.includes('0 / 1'))return;
+                await recoveryFiles('R01');
+                if(!el('remedyItems').textContent.includes('3/10 coached'))return;
+                await recoveryHistory(1);
+                if(!el('remedyLog').textContent.includes('sample answer'))return;
+                if(document.querySelectorAll('video').length!==2)return;
+                if(!el('filmmetrics').textContent.includes('+35 points'))return;
+                if(!document.querySelector('#latestfilm a[download]'))return;
+                el('group').value='Recruitment';paintCrew();
+                if(document.querySelectorAll('#crewrows tr').length!==7)return;
+                if(!el('crewrows').textContent.includes('+20 pts'))return;
+                await inspectRole('A01');
+                if(el('evidence').textContent.includes('REVISION'))document.body.dataset.crewtest='passed'
+              },100);
+              </script>""",encoding='utf8')
+              http=app.ThreadingHTTPServer(('127.0.0.1',8771),app.UI)
+              threading.Thread(target=http.serve_forever,daemon=True).start()
+              try:
+                  browser=shutil.which('google-chrome') or shutil.which('chromium')
+                  output=subprocess.check_output([browser,'--headless','--disable-gpu','--no-first-run','--user-data-dir='+tmp+'/chrome','--virtual-time-budget=5000','--dump-dom','http://127.0.0.1:8771/'],timeout=60)
+                  if b"Pair phone" not in output or b"qwen2.5vl:3b" not in output or b'data-crewtest="passed"' not in output:
+                      print('Rows',output.count(b'<tr>'),'trend',b'+20 pts' in output,'detail',b'ROUND 6' in output)
+                      raise RuntimeError('Dashboard check failed')
+                  print('PASS speed delta, ETA, roster, flag import, recovery progress, submission history, two takes, score comparison, asset link, 165 roles, recruitment filter, improvement and portfolio')
+              finally:http.shutdown();http.server_close()
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "88c642a05a459954a14be820fad3d0d586b12494c19d8a09a1e789a460e9f581  FRIDAY-Core-0.10.1.zip" | sha256sum -c -
+          gh release create v0.10.1 FRIDAY-Core-0.10.1.zip --target "$GITHUB_SHA" --title "FRIDAY Academy 0.10.1" --notes "Pair a dedicated Telegram bot from the local dashboard. Windows user encrypted credentials, private chat challenge, hourly updates, independent heartbeat and training stall alerts. Requires an awake, online Windows session." --latest
+          gh release view v0.10.1 --json assets --jq '.assets[].digest' | grep -Fx sha256:88c642a05a459954a14be820fad3d0d586b12494c19d8a09a1e789a460e9f581
